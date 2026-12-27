@@ -564,7 +564,8 @@ iso_type_status iso_file_decryption::check_type(const std::string& path, std::st
 
 // PS5SX3 TB19.6: the folders a key may be in, with their key files (ISO_keys.h's rules): the image's folder, the folder above it (only for a
 // key named after the serial; left out when `with_above` is false) and RPCS3's redump key folder. A folder named twice is listed once.
-std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string& path, bool with_above)
+// `serial`: the image's, when it is known.
+std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string& path, bool with_above, const std::string& serial)
 {
 	std::vector<iso_keys::folder> out;
 
@@ -628,6 +629,24 @@ std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string
 					f->names.push_back(entry.name);
 				}
 			}
+
+			// The folder has more (a key folder may hold every disc's key): the keys named like the image and after its serial are asked for by
+			// name, as RPCS3 does, or the image's own key counted as missing whenever it was not among the first 4096
+			if (listed > 4096)
+			{
+				for (const std::string& stem : {iso_keys::image_stem(path), serial})
+				{
+					for (const char* ext : {".dkey", ".key", ".dkey.txt", ".key.txt"})
+					{
+						const std::string name = stem + ext;
+
+						if (!stem.empty() && fs::is_file(dir + name) && std::find(f->names.begin(), f->names.end(), name) == f->names.end())
+						{
+							f->names.push_back(name);
+						}
+					}
+				}
+			}
 		}
 
 		f->beside_image = f->beside_image || kind == 0;
@@ -641,7 +660,9 @@ std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string
 // PS5SX3 TB19.6: whether there is any key file the image's key could be (by name only; whether one decrypts it, only find_key says)
 bool iso_file_decryption::has_key_candidates(const std::string& path)
 {
-	return !iso_keys::order_candidates(iso_keys::image_stem(path), iso_keys::serial_of(iso_keys::image_stem(path)), key_folders(path, true)).empty();
+	const std::string stem = iso_keys::image_stem(path);
+	const std::string serial = iso_keys::serial_of(stem);
+	return !iso_keys::order_candidates(stem, serial, key_folders(path, true, serial)).empty();
 }
 
 namespace
@@ -703,7 +724,6 @@ iso_type_status iso_file_decryption::find_key(iso_archive& archive, const std::s
 	}
 
 	const std::string stem = iso_keys::image_stem(path);
-	const std::vector<iso_keys::folder> folders = key_folders(path, true);
 
 	// The serial: PARAM.SFO (an unencrypted region) first, the file name's "(BLUS30902)" if it has none
 	std::string serial;
@@ -719,6 +739,7 @@ iso_type_status iso_file_decryption::find_key(iso_archive& archive, const std::s
 		serial = iso_keys::serial_of(stem);
 	}
 
+	const std::vector<iso_keys::folder> folders = key_folders(path, true, serial);
 	const std::vector<iso_keys::candidate> candidates = iso_keys::order_candidates(stem, serial, folders);
 
 	if (proof.plain)
